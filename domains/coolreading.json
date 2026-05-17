@@ -1,1 +1,9 @@
-
+{
+  "owner": {
+    "username": "laserabdino",
+    "email": "YOUR_EMAIL_HERE"
+  },
+  "records": {
+    "CNAME": "cool-reading-website--laserabdino.replit.app"
+  }
+}
