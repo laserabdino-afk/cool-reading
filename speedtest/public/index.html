@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speed Test</title>
+<style>
+  :root { --bg:#0f1420; --card:#171e2e; --text:#e8ecf4; --muted:#8793a8; --accent:#4cc9f0; --up:#b5e48c; --line:#26304a; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f3f5f9; --card:#fff; --text:#161b26; --muted:#6a7488; --accent:#0a84c6; --up:#3a9d23; --line:#dde2ec; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text);
+         font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; padding:16px; }
+  main { width:100%; max-width:520px; background:var(--card); border:1px solid var(--line); border-radius:20px; padding:28px 24px; text-align:center; }
+  h1 { margin:0 0 4px; font-size:1.3rem; }
+  .sub { color:var(--muted); font-size:.9rem; margin-bottom:20px; }
+  .gauge { position:relative; width:260px; max-width:100%; margin:0 auto; }
+  .gauge svg { width:100%; display:block; }
+  .arc-bg { stroke:var(--line); } .arc { stroke:var(--accent); transition:stroke-dashoffset .25s ease, stroke .3s; }
+  .reading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .value { font-size:3rem; font-weight:700; font-variant-numeric:tabular-nums; line-height:1; }
+  .unit { color:var(--muted); font-size:.85rem; margin-top:4px; }
+  .phase { color:var(--muted); font-size:.85rem; height:1.2em; margin:8px 0 20px; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:22px; }
+  .stat { background:var(--bg); border-radius:12px; padding:10px 4px; }
+  .stat b { display:block; font-size:1.1rem; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; }
+  button { font:inherit; font-weight:600; background:var(--accent); color:#fff; border:0; border-radius:999px; padding:12px 36px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .err { color:#e5484d; margin-top:12px; font-size:.9rem; min-height:1.2em; }
+  @media (max-width:420px) { .stats { grid-template-columns:repeat(2,1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Speed Test</h1>
+  <div class="sub">Measure your connection to this server</div>
+
+  <div class="gauge">
+    <svg viewBox="0 0 200 120" aria-hidden="true">
+      <path class="arc-bg" d="M20 105 A80 80 0 0 1 180 105" fill="none" stroke-width="14" stroke-linecap="round"/>
+      <path id="arc" class="arc" d="M20 105 A80 80 0 0 1 180 105" fill="none" stroke-width="14" stroke-linecap="round"
+            stroke-dasharray="251.3" stroke-dashoffset="251.3"/>
+    </svg>
+    <div class="reading" style="top:20%">
+      <div class="value" id="value" aria-live="polite">0.0</div>
+      <div class="unit">Mbps</div>
+    </div>
+  </div>
+  <div class="phase" id="phase">Ready</div>
+
+  <div class="stats">
+    <div class="stat"><b id="ping">–</b><span>Ping ms</span></div>
+    <div class="stat"><b id="jitter">–</b><span>Jitter ms</span></div>
+    <div class="stat"><b id="down">–</b><span>Download</span></div>
+    <div class="stat"><b id="up">–</b><span>Upload</span></div>
+  </div>
+
+  <button id="go">Start test</button>
+  <div class="err" id="err" role="alert"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const ARC = 251.3, MAX_GAUGE = 1000; // gauge is log-scaled up to 1 Gbps
+const DURATION = 8000;                // ms per download/upload phase
+const STREAMS = 4;
+
+function gauge(mbps, color) {
+  $("value").textContent = mbps >= 100 ? mbps.toFixed(0) : mbps.toFixed(1);
+  const frac = Math.min(1, Math.log10(1 + mbps) / Math.log10(1 + MAX_GAUGE));
+  $("arc").style.strokeDashoffset = ARC * (1 - frac);
+  if (color) $("arc").style.stroke = color;
+}
+
+async function pingTest() {
+  const times = [];
+  await fetch("/ping?warm=" + Math.random(), { cache: "no-store" }); // warm connection
+  for (let i = 0; i < 10; i++) {
+    const t = performance.now();
+    await fetch("/ping?" + Math.random(), { cache: "no-store" });
+    times.push(performance.now() - t);
+    $("ping").textContent = Math.min(...times).toFixed(0);
+  }
+  const min = Math.min(...times);
+  const jitter = times.slice(1).reduce((s, v, i) => s + Math.abs(v - times[i]), 0) / (times.length - 1);
+  $("ping").textContent = min.toFixed(0);
+  $("jitter").textContent = jitter.toFixed(1);
+}
+
+// Run several parallel streams for DURATION; report smoothed Mbps live.
+async function throughput(makeRequest, onSample) {
+  const start = performance.now();
+  let bytes = 0, stop = false, lastT = start, lastB = 0, smooth = 0;
+  const abort = new AbortController();
+
+  const timer = setInterval(() => {
+    const now = performance.now();
+    const inst = ((bytes - lastB) * 8) / ((now - lastT) / 1000) / 1e6;
+    lastT = now; lastB = bytes;
+    smooth = smooth ? smooth * 0.6 + inst * 0.4 : inst;
+    onSample(smooth);
+    if (now - start >= DURATION) { stop = true; abort.abort(); }
+  }, 200);
+
+  const worker = async () => {
+    while (!stop) {
+      try { await makeRequest(abort.signal, (n) => (bytes += n)); }
+      catch (e) { if (stop) break; throw e; }
+    }
+  };
+  try { await Promise.all(Array.from({ length: STREAMS }, worker)); }
+  finally { clearInterval(timer); }
+
+  const elapsed = (performance.now() - start) / 1000;
+  return (bytes * 8) / elapsed / 1e6;
+}
+
+const downloadReq = async (signal, add) => {
+  const r = await fetch(`/download?bytes=${25e6}&r=${Math.random()}`, { cache: "no-store", signal });
+  const reader = r.body.getReader();
+  for (;;) { const { done, value } = await reader.read(); if (done) break; add(value.length); }
+};
+
+const uploadBlob = new Blob([crypto.getRandomValues(new Uint8Array(65536))]);
+const uploadPayload = new Blob(Array(32).fill(uploadBlob)); // 2 MB
+const uploadReq = (signal, add) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  let prev = 0;
+  xhr.open("POST", "/upload?r=" + Math.random());
+  xhr.upload.onprogress = (e) => { add(e.loaded - prev); prev = e.loaded; };
+  xhr.onload = () => { add(uploadPayload.size - prev); resolve(); };
+  xhr.onerror = () => reject(new Error("upload failed"));
+  xhr.onabort = () => resolve();
+  signal.addEventListener("abort", () => xhr.abort());
+  xhr.send(uploadPayload);
+});
+
+$("go").onclick = async () => {
+  const btn = $("go");
+  btn.disabled = true; $("err").textContent = "";
+  ["ping", "jitter", "down", "up"].forEach((k) => ($(k).textContent = "–"));
+  gauge(0, "var(--accent)");
+  try {
+    $("phase").textContent = "Measuring latency…";
+    await pingTest();
+
+    $("phase").textContent = "Testing download…";
+    const down = await throughput(downloadReq, (m) => gauge(m, "var(--accent)"));
+    $("down").textContent = down.toFixed(1); gauge(down, "var(--accent)");
+
+    $("phase").textContent = "Testing upload…";
+    gauge(0, "var(--up)");
+    const up = await throughput(uploadReq, (m) => gauge(m, "var(--up)"));
+    $("up").textContent = up.toFixed(1); gauge(up, "var(--up)");
+
+    $("phase").textContent = "Done";
+  } catch (e) {
+    $("phase").textContent = "Failed";
+    $("err").textContent = "Test failed: " + e.message;
+  }
+  btn.disabled = false; btn.textContent = "Test again";
+};
+</script>
+</body>
+</html>

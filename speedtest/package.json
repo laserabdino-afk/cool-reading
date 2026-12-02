@@ -1,0 +1,8 @@
+{
+  "name": "speedtest",
+  "version": "1.0.0",
+  "description": "Simple self-hosted internet speed test",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "license": "MIT"
+}
